@@ -1,0 +1,22 @@
+# logs & runtime output
+*.log
+*.err
+daemon.log
+daemon.err
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# settings backups produced by install.py (never commit user config)
+settings.json.bak*
+
+# build output from the (optional) C# LampArray probe
+LampTest/bin/
+LampTest/obj/
+
+# OS junk
+Thumbs.db
+.DS_Store

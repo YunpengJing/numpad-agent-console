@@ -1,0 +1,11 @@
+{
+  "_comment": "Reference only. Run install.py to generate this with the correct absolute path to hooks/cc_hook.py and merge it into ~/.claude/settings.json. Replace <REPO> below if wiring by hand.",
+  "hooks": {
+    "SessionStart":     [ { "hooks": [ { "type": "command", "command": "python \"<REPO>/hooks/cc_hook.py\"" } ] } ],
+    "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "python \"<REPO>/hooks/cc_hook.py\"" } ] } ],
+    "PreToolUse":       [ { "matcher": "*", "hooks": [ { "type": "command", "command": "python \"<REPO>/hooks/cc_hook.py\"" } ] } ],
+    "Notification":     [ { "hooks": [ { "type": "command", "command": "python \"<REPO>/hooks/cc_hook.py\"" } ] } ],
+    "Stop":             [ { "hooks": [ { "type": "command", "command": "python \"<REPO>/hooks/cc_hook.py\"" } ] } ],
+    "SessionEnd":       [ { "hooks": [ { "type": "command", "command": "python \"<REPO>/hooks/cc_hook.py\"" } ] } ]
+  }
+}

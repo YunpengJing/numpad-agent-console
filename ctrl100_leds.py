@@ -34,7 +34,7 @@ KEY_LED = {
 
 # common colours (R, G, B) - maxed for brightness, tuned with user
 BLACK = (0, 0, 0)
-WHITE = (255, 205, 100)   # warm cream white (user-picked)
+WHITE = (255, 255, 255)   # plain white (idle)
 BLUE = (0, 0, 255)        # deep pure blue
 GREEN = (0, 255, 0)       # pure green
 AMBER = (255, 150, 0)     # kept as-is

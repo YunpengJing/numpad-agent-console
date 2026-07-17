@@ -8,7 +8,7 @@ OpenAI's *Codex Micro*, but open, and for Claude Code.
 > Glance at the numpad to see which of your sessions is thinking / done / waiting,
 > press a key to jump straight to it, and dictate + send without leaving the keyboard.
 
-![demo](docs/demo.gif) <!-- optional: drop a short screen capture here -->
+![Numpad Agent Console layout](docs/layout.svg)
 
 ---
 

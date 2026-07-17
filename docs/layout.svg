@@ -1,0 +1,99 @@
+<svg width="720" height="600" viewBox="0 0 720 600" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <rect x="0" y="0" width="720" height="600" rx="18" fill="#14171c"/>
+  <text x="44" y="52" fill="#f4f6f8" font-size="27" font-weight="600">Numpad Agent Console</text>
+  <text x="45" y="80" fill="#8b93a1" font-size="15">Your Claude Code sessions, live on a numpad</text>
+
+  <!-- ============ numpad ============ -->
+  <!-- row 0: NumLock / * - -->
+  <g>
+    <rect x="44" y="112" width="88" height="88" rx="10" fill="#232830"/>
+    <text x="88" y="150" fill="#7b8494" font-size="13" text-anchor="middle">Num</text>
+    <text x="88" y="168" fill="#7b8494" font-size="13" text-anchor="middle">Lock</text>
+    <text x="88" y="188" fill="#5a616e" font-size="11" text-anchor="middle">layer</text>
+
+    <rect x="140" y="112" width="88" height="88" rx="10" fill="#232830"/>
+    <text x="184" y="162" fill="#5a616e" font-size="22" text-anchor="middle">/</text>
+    <rect x="236" y="112" width="88" height="88" rx="10" fill="#232830"/>
+    <text x="280" y="162" fill="#5a616e" font-size="22" text-anchor="middle">*</text>
+    <rect x="332" y="112" width="88" height="88" rx="10" fill="#232830"/>
+    <text x="376" y="162" fill="#5a616e" font-size="22" text-anchor="middle">-</text>
+  </g>
+
+  <!-- row 1: 7 8 9 + -->
+  <g>
+    <rect x="44" y="208" width="88" height="88" rx="10" fill="#232830"/>
+    <text x="88" y="258" fill="#5a616e" font-size="22" text-anchor="middle">7</text>
+    <rect x="140" y="208" width="88" height="88" rx="10" fill="#232830"/>
+    <text x="184" y="258" fill="#5a616e" font-size="22" text-anchor="middle">8</text>
+    <rect x="236" y="208" width="88" height="88" rx="10" fill="#232830"/>
+    <text x="280" y="258" fill="#5a616e" font-size="22" text-anchor="middle">9</text>
+    <rect x="332" y="208" width="88" height="184" rx="10" fill="#232830"/>
+    <text x="376" y="304" fill="#5a616e" font-size="22" text-anchor="middle">+</text>
+  </g>
+
+  <!-- row 2: 4 5 6  (sessions) -->
+  <g>
+    <rect x="44" y="304" width="88" height="88" rx="10" fill="#eef1f6"/>
+    <text x="88" y="346" fill="#2a2f38" font-size="24" font-weight="600" text-anchor="middle">4</text>
+    <text x="88" y="378" fill="#5a616e" font-size="11" text-anchor="middle">idle</text>
+    <rect x="140" y="304" width="88" height="88" rx="10" fill="#ff3b30"/>
+    <text x="184" y="346" fill="#4a0500" font-size="24" font-weight="600" text-anchor="middle">5</text>
+    <text x="184" y="378" fill="#5c1512" font-size="11" text-anchor="middle">error</text>
+    <rect x="236" y="304" width="88" height="88" rx="10" fill="#2a2f38"/>
+    <text x="280" y="346" fill="#5a616e" font-size="24" font-weight="600" text-anchor="middle">6</text>
+    <text x="280" y="378" fill="#4b525f" font-size="11" text-anchor="middle">empty</text>
+  </g>
+
+  <!-- row 3: 1 2 3 Enter  (sessions + send) -->
+  <g>
+    <rect x="44" y="400" width="88" height="88" rx="10" fill="#3272ff"/>
+    <text x="88" y="442" fill="#eaf1ff" font-size="24" font-weight="600" text-anchor="middle">1</text>
+    <text x="88" y="474" fill="#c5d8ff" font-size="11" text-anchor="middle">thinking</text>
+    <rect x="140" y="400" width="88" height="88" rx="10" fill="#ff9d1c"/>
+    <text x="184" y="442" fill="#3a2500" font-size="24" font-weight="600" text-anchor="middle">2</text>
+    <text x="184" y="474" fill="#6b4700" font-size="11" text-anchor="middle">needs you</text>
+    <rect x="236" y="400" width="88" height="88" rx="10" fill="#26d15c"/>
+    <text x="280" y="442" fill="#053a18" font-size="24" font-weight="600" text-anchor="middle">3</text>
+    <text x="280" y="474" fill="#0a5a26" font-size="11" text-anchor="middle">done</text>
+
+    <rect x="332" y="400" width="88" height="184" rx="10" fill="#1c2a20" stroke="#26d15c" stroke-width="2"/>
+    <text x="376" y="486" fill="#26d15c" font-size="15" font-weight="600" text-anchor="middle">Enter</text>
+    <text x="376" y="508" fill="#7fd79b" font-size="12" text-anchor="middle">send</text>
+  </g>
+
+  <!-- row 4: 0 (voice) . -->
+  <g>
+    <rect x="44" y="496" width="184" height="88" rx="10" fill="#241a33" stroke="#a855f7" stroke-width="2"/>
+    <text x="136" y="540" fill="#c99bf5" font-size="15" font-weight="600" text-anchor="middle">0  ·  voice</text>
+    <text x="136" y="562" fill="#8f77b3" font-size="12" text-anchor="middle">toggle recording (Ctrl+D)</text>
+    <rect x="236" y="496" width="88" height="88" rx="10" fill="#232830"/>
+    <text x="280" y="546" fill="#5a616e" font-size="22" text-anchor="middle">.</text>
+  </g>
+
+  <!-- ============ legend ============ -->
+  <line x1="470" y1="112" x2="470" y2="584" stroke="#2a2f38" stroke-width="1"/>
+  <text x="496" y="128" fill="#f4f6f8" font-size="16" font-weight="600">1–6  session status</text>
+  <text x="496" y="150" fill="#8b93a1" font-size="13">one key per session, ordered like</text>
+  <text x="496" y="168" fill="#8b93a1" font-size="13">the app sidebar. press to jump to it.</text>
+
+  <g font-size="13.5">
+    <rect x="496" y="188" width="20" height="20" rx="5" fill="#3272ff"/><text x="526" y="203" fill="#cfd6e0">blue — working / thinking</text>
+    <rect x="496" y="216" width="20" height="20" rx="5" fill="#ff9d1c"/><text x="526" y="231" fill="#cfd6e0">amber — needs your input</text>
+    <rect x="496" y="244" width="20" height="20" rx="5" fill="#26d15c"/><text x="526" y="259" fill="#cfd6e0">green — finished (unread)</text>
+    <rect x="496" y="272" width="20" height="20" rx="5" fill="#eef1f6"/><text x="526" y="287" fill="#cfd6e0">white — idle</text>
+    <rect x="496" y="300" width="20" height="20" rx="5" fill="#ff3b30"/><text x="526" y="315" fill="#cfd6e0">red — error</text>
+    <rect x="496" y="328" width="20" height="20" rx="5" fill="#2a2f38"/><text x="526" y="343" fill="#cfd6e0">off — no active session</text>
+  </g>
+  <text x="496" y="380" fill="#8b93a1" font-size="12.5">the focused session gently pulses.</text>
+
+  <text x="496" y="420" fill="#f4f6f8" font-size="16" font-weight="600">other keys</text>
+  <g font-size="13.5" fill="#cfd6e0">
+    <rect x="496" y="434" width="20" height="20" rx="5" fill="#241a33" stroke="#a855f7" stroke-width="1.5"/><text x="526" y="449">0 — voice (toggle recording)</text>
+    <rect x="496" y="462" width="20" height="20" rx="5" fill="#1c2a20" stroke="#26d15c" stroke-width="1.5"/><text x="526" y="477">Enter — send message</text>
+    <rect x="496" y="490" width="20" height="20" rx="5" fill="#232830"/><text x="526" y="505">NumLock — toggle console / numbers</text>
+  </g>
+  <text x="496" y="540" fill="#6b7280" font-size="12">- + / * . 7 8 9 reserved for later</text>
+  <text x="496" y="560" fill="#6b7280" font-size="12">(approvals, reasoning dial, workflows)</text>
+
+  <text x="44" y="596" fill="#4b525f" font-size="11">NumLock off = agent console · on = normal numpad</text>
+</svg>

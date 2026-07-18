@@ -21,6 +21,7 @@ Run:  python daemon.py            (--no-leds to run headless; --enforce to gate)
 """
 import argparse
 import json
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -97,36 +98,57 @@ def main():
                          "(default: lights only, never blocks anything)")
     args = ap.parse_args()
 
+    try:
+        sys.stdout.reconfigure(line_buffering=True)   # keep daemon.log live under pythonw
+    except Exception:
+        pass
+
     store = SessionStore()
     source = ClaudeCodeSource(store, auto_allow_all=not args.enforce)
 
     # -- keyboard LEDs (optional) ------------------------------------------
-    led_sink = None
-    if not args.no_leds:
+    # Construct the sink even if the board isn't plugged in yet: the animate loop
+    # (re)connects on its own, so hot-plugging the keyboard just works.
+    leds = None if args.no_leds else device.make_leds()
+    if leds is not None:
         try:
-            led_sink = LedSink(device.make_leds().open(), device)
+            leds.open()
             print("keyboard connected.")
         except Exception as e:
-            print(f"keyboard LEDs not available ({e}); running without them.")
+            print(f"keyboard not connected yet ({e}); will attach when plugged in.")
+    led_sink = LedSink(leds, device) if leds is not None else None
     hotkeys.spawn_ahk()   # auto-launch the numpad hotkey layer (idempotent)
 
     # -- IPS screen (optional) ---------------------------------------------
     screen_sink = ScreenSink(device.make_screen().open(), device.SCREEN_W, device.SCREEN_H)
     if screen_sink.ok:
         print("screen connected.")
+    elif screen_sink.can_run:
+        print("screen not connected yet; will attach when plugged in.")
     else:
-        print("screen not available (no device or missing Pillow/pyusb); running without it.")
+        print("screen support off (missing Pillow/pyusb).")
 
     stop = threading.Event()
 
-    # LED animator - drives the keys only while NumLock is OFF (console layer).
-    # When NumLock is ON the numpad types numbers and we release the keyboard to
-    # its own firmware effect; state keeps tracking in the background regardless.
+    # LED animator - self-healing: (re)connects the keyboard on plug-in / after an
+    # unplug, and drives the keys only while NumLock is OFF (console layer). When
+    # NumLock is ON we release the keyboard to its own firmware effect; state keeps
+    # tracking in the background regardless.
     def animate():
         frame = 0
         painting = False
+        next_retry = 0.0
         while not stop.is_set():
             try:
+                if not leds.connected:
+                    painting = False
+                    now = time.time()
+                    if now >= next_retry:           # throttle reconnect attempts
+                        next_retry = now + 2.0
+                        if leds.reopen():
+                            print("[leds] connected", flush=True)
+                    time.sleep(0.2)
+                    continue
                 if hotkeys.numlock_on():
                     if painting:
                         led_sink.restore()
@@ -138,34 +160,44 @@ def main():
                     led_sink.render(store, frame)
                     frame += 1
             except Exception as e:
-                # a transient HID error (unplug, sleep/resume, interface grabbed)
-                # must not kill the loop; drop to not-painting and retry next tick
+                # unplug / sleep-resume / interface grabbed: drop the dead handle
+                # so the reconnect path above re-acquires it (e.g. after a Mac<->PC swap)
                 painting = False
-                print(f"[leds] {e}", flush=True)
-                time.sleep(0.5)
+                leds.mark_disconnected()
+                print(f"[leds] {e} (will reconnect)", flush=True)
+                time.sleep(0.3)
             time.sleep(1 / 20.0)
     anim_t = None
     if led_sink:
         anim_t = threading.Thread(target=animate, daemon=True)
         anim_t.start()
 
-    # screen updater - repaint on change only (the ~1.6s upload plus the throttle
-    # keep the rate sane). Keyed on (name, status) rows so pure selection changes,
-    # which the panel doesn't show, don't trigger a needless upload.
+    # screen updater - self-healing too: reconnects on plug-in / after unplug, then
+    # repaints on change only (the ~1.6s upload plus the throttle keep the rate sane).
     def screen_loop():
         last = None
+        next_retry = 0.0
         while not stop.is_set():
             store.dirty.wait(timeout=5)
             store.dirty.clear()
             time.sleep(0.4)             # let a burst of events settle
             store.dirty.clear()
+            if not screen_sink.screen.ok:
+                now = time.time()
+                if now >= next_retry:           # throttle reconnect attempts
+                    next_retry = now + 3.0
+                    if screen_sink.screen.reopen():
+                        print("[screen] connected", flush=True)
+                        last = None             # force a repaint
+                if not screen_sink.screen.ok:
+                    continue
             rows, total = store.rows(limit=4)
             key = (tuple((n, s) for n, s, _ in rows), total)
             if key != last:
                 screen_sink.push(store, limit=4)
                 last = key
                 time.sleep(SCREEN_MIN_INTERVAL)
-    if screen_sink.ok:
+    if screen_sink.can_run:
         store.dirty.set()               # paint once on startup
         threading.Thread(target=screen_loop, daemon=True).start()
 

@@ -49,10 +49,37 @@ class OpenRgbHid:
         self.dev.set_nonblocking(1)   # SET_* don't ack; never block key scanning
         return self
 
+    @property
+    def connected(self):
+        return self.dev is not None
+
+    def mark_disconnected(self):
+        """Drop a dead handle after an unplug so the caller can reopen()."""
+        try:
+            if self.dev:
+                self.dev.close()
+        except Exception:
+            pass
+        self.dev = None
+
+    def reopen(self):
+        """Re-acquire the device after a replug. Returns True on success."""
+        self.mark_disconnected()
+        try:
+            self.open()
+            return True
+        except Exception:
+            self.dev = None
+            return False
+
     def _write(self, payload):
+        if self.dev is None:          # disconnected: no-op instead of crashing
+            return
         pkt = [0x00] + list(payload)
         pkt += [0x00] * (65 - len(pkt))
-        self.dev.write(pkt)
+        n = self.dev.write(pkt)
+        if n is not None and n < 0:   # hidapi can return -1 on a dead handle
+            raise OSError("hid write failed (device disconnected)")
 
     def enter_direct(self):
         self._last = {}

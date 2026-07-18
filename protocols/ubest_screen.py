@@ -29,6 +29,18 @@ class UbestScreen:
         self.pid = pid
         self.dev = None
         self.ok = False
+        self.deps_ok = _HAVE       # pyusb + libusb present (device may be absent)
+
+    def reopen(self):
+        """Re-acquire the screen after a replug. Returns True on success."""
+        try:
+            self.close()
+        except Exception:
+            pass
+        self.dev = None
+        self.ok = False
+        self.open()
+        return self.ok
 
     def open(self):
         if not _HAVE:
@@ -75,12 +87,8 @@ class UbestScreen:
                     pass
                 off += len(c)
         except Exception as e:
-            print(f"[screen] push error: {e}", flush=True)
-            try:
-                self.dev.reset()
-                usb.util.claim_interface(self.dev, 0)
-            except Exception:
-                pass
+            print(f"[screen] push error: {e} (will reconnect)", flush=True)
+            self.ok = False        # drop the dead handle; the daemon reopens it
 
     def close(self):
         if self.dev:

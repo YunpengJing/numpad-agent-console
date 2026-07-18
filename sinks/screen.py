@@ -36,6 +36,11 @@ class ScreenSink:
     def ok(self):
         return _HAVE_PIL and self.screen.ok
 
+    @property
+    def can_run(self):
+        """Render + USB deps present (the device itself may be absent right now)."""
+        return _HAVE_PIL and self.screen.deps_ok
+
     def push(self, store, limit=4):
         if not self.ok:
             return

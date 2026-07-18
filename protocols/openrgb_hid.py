@@ -30,24 +30,43 @@ class OpenRgbHid:
     def open(self):
         if not _HAVE_HID:
             raise RuntimeError("hidapi not installed; keyboard LEDs unavailable")
-        # The OpenRGB vendor collection is identified by usage page 0xFF59.
-        # Prefer the exact (page, usage) match, but fall back to the vendor
-        # interface by device path (&MI_02#) and then to any 0xFF59 collection,
-        # so a firmware that reports a different usage still connects. The old
-        # driver matched only the MI_02 path and never read the usage at all.
+        # The OpenRGB vendor collection is identified by usage page 0xFF59. It can
+        # appear on more than one HID interface (on macOS the CTRL100 exposes it on
+        # both the keyboard interface 0 and a dedicated vendor interface), so we
+        # rank the candidates and try to open them in order, skipping any that
+        # won't open. This is robust to hid.enumerate() returning them in an
+        # unstable order and to interface 0 being seized by the OS keyboard driver
+        # (macOS: opening it raises "open failed"), while still preferring the
+        # Windows vendor interface (&MI_02#). The old driver matched only the
+        # MI_02 path and never read the usage at all.
         cands = [d for d in hid.enumerate(self.vid, self.pid)
                  if d.get("usage_page") == USAGE_PAGE]
-        info = (next((d for d in cands if d.get("usage") == USAGE), None)
-                or next((d for d in cands if b"&MI_02#" in d.get("path", b"")), None)
-                or (cands[0] if cands else None))
-        if not info:
+        if not cands:
             raise RuntimeError(
                 f"OpenRGB HID interface (usage page 0x{USAGE_PAGE:04X}) not found "
                 f"on {self.vid:04x}:{self.pid:04x}")
-        self.dev = hid.device()
-        self.dev.open_path(info["path"])
-        self.dev.set_nonblocking(1)   # SET_* don't ack; never block key scanning
-        return self
+
+        def rank(d):
+            return (
+                0 if d.get("usage") == USAGE else 1,             # exact usage first
+                1 if d.get("interface_number") == 0 else 0,      # avoid the keyboard iface (seized on macOS)
+                0 if b"&MI_02#" in d.get("path", b"") else 1,    # Windows vendor-interface hint
+            )
+
+        last_err = None
+        for d in sorted(cands, key=rank):
+            dev = hid.device()
+            try:
+                dev.open_path(d["path"])
+            except Exception as e:
+                last_err = e                 # e.g. macOS IOKit holds interface 0
+                continue
+            self.dev = dev
+            self.dev.set_nonblocking(1)   # SET_* don't ack; never block key scanning
+            return self
+        raise RuntimeError(
+            f"found {len(cands)} OpenRGB collection(s) on {self.vid:04x}:{self.pid:04x} "
+            f"but none could be opened (last error: {last_err})")
 
     @property
     def connected(self):

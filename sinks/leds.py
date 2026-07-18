@@ -12,10 +12,17 @@ from core import palette as P
 
 
 class LedSink:
-    def __init__(self, proto, device):
+    def __init__(self, proto, device, breathe=True):
         self.leds = proto
         self.keys = device.SESSION_KEYS
         self.key_led = device.KEY_LED
+        # breathe=False makes the selected key a *static* brighter color instead of
+        # pulsing every frame. On macOS the per-frame writes that pulsing needs
+        # (~20 Hz to the CTRL100's vendor interface) collide with the keyboard's own
+        # USB input and knock the board off the bus; with breathing off, set_led's
+        # dedup means we only write on a real state/selection change (idle + typing
+        # produce zero writes). Windows keeps the pulse.
+        self.breathe = breathe
 
     def enter(self):
         self.leds.enter_direct()
@@ -30,12 +37,20 @@ class LedSink:
             if i < len(rows):
                 _name, status, selected = rows[i]
                 base = P.STATUS_COLOR.get(status, (150, 150, 150))
-                if selected and status != S.EMPTY:
-                    # deep, clearly visible breathe (10%..100%), ~1.3s period
-                    f = 0.1 + 0.9 * (0.5 + 0.5 * math.sin(frame * 0.25))
-                    col = tuple(int(c * f) for c in base)
+                sel = selected and status != S.EMPTY
+                if self.breathe:
+                    if sel:
+                        # deep, clearly visible breathe (10%..100%), ~1.3s period
+                        f = 0.1 + 0.9 * (0.5 + 0.5 * math.sin(frame * 0.25))
+                        col = tuple(int(c * f) for c in base)
+                    else:
+                        col = base
                 else:
-                    col = base
+                    # static: selected full, others dimmed - no per-frame writes
+                    if status == S.EMPTY or sel:
+                        col = base
+                    else:
+                        col = tuple(int(c * 0.45) for c in base)
                 self.leds.set_led(self.key_led[key], col)
             else:
                 self.leds.set_led(self.key_led[key], P.BLACK)

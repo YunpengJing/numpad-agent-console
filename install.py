@@ -1,12 +1,16 @@
 """
-install.py - one-shot setup for the CTRL100 agent keyboard.
+install.py - one-shot setup for the CTRL100 agent keyboard (Windows + macOS).
 
-  * installs the Python dependency (hidapi)
+  * installs the Python dependencies (hidapi; optional screen deps; pyobjc on macOS)
   * wires the Claude Code hooks into ~/.claude/settings.json (with a backup)
-  * checks for AutoHotkey v2
+  * checks the platform input layer (AutoHotkey on Windows / pyobjc on macOS)
   * checks the keyboard is reachable
 
-Run:  python install.py
+Run it from the environment you want the daemon to use, so the hook launches a
+python that has the deps. On macOS that means a venv (see the README):
+
+    python3 -m venv .venv && .venv/bin/python install.py
+
 Everything is idempotent - safe to run again. Nothing is pushed anywhere.
 """
 import json
@@ -17,10 +21,13 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)                       # so `import devices...` works anywhere
 HOOK = os.path.join(HERE, "hooks", "cc_hook.py").replace("\\", "/")
 SETTINGS = pathlib.Path.home() / ".claude" / "settings.json"
 EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse",
           "Notification", "Stop", "SessionEnd"]
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 
 
 def step(msg):
@@ -42,6 +49,16 @@ def install_dep():
         print("  installing optional screen deps (Pillow, pyusb, libusb-package)...")
         subprocess.run([sys.executable, "-m", "pip", "install",
                         "Pillow", "pyusb", "libusb-package"], check=False)
+    # macOS input layer: pyobjc drives the CGEventTap that grabs the numpad.
+    if IS_MAC:
+        try:
+            import Quartz  # noqa: F401
+            print("  macOS input-layer deps (pyobjc) already present.")
+        except Exception:
+            print("  installing macOS input-layer deps (pyobjc)...")
+            subprocess.run([sys.executable, "-m", "pip", "install",
+                            "pyobjc-framework-Quartz", "pyobjc-framework-Cocoa"],
+                           check=False)
 
 
 def wire_hooks():
@@ -56,7 +73,10 @@ def wire_hooks():
         shutil.copy(SETTINGS, str(SETTINGS) + ".bak")
         print("  backed up existing settings to settings.json.bak")
 
-    cmd = f'python "{HOOK}"'
+    # The hook must launch a python that has the deps. On Windows bare `python`
+    # matches the original setup; elsewhere pin this interpreter (e.g. the venv
+    # python install.py was run with) so macOS gets hidapi/pyusb/pyobjc.
+    cmd = f'python "{HOOK}"' if IS_WIN else f'"{sys.executable}" "{HOOK}"'
 
     def entry(matcher=None):
         e = {"hooks": [{"type": "command", "command": cmd}]}
@@ -71,34 +91,59 @@ def wire_hooks():
     print("  hooks installed. Restart Claude Code for them to load.")
 
 
-def check_ahk():
-    step("checking for AutoHotkey v2")
-    for c in (os.path.expandvars(r"%LOCALAPPDATA%\Programs\AutoHotkey\v2\AutoHotkey64.exe"),
-              r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe",
-              os.path.expandvars(r"%PROGRAMFILES%\AutoHotkey\v2\AutoHotkey64.exe")):
-        if os.path.exists(c):
-            print("  found:", c)
-            return
-    print("  NOT found. Install it:  winget install AutoHotkey.AutoHotkey")
-    print("  (the numpad keys won't work without it; the status LEDs still will.)")
+def check_input_layer():
+    if IS_WIN:
+        step("checking for AutoHotkey v2")
+        for c in (os.path.expandvars(r"%LOCALAPPDATA%\Programs\AutoHotkey\v2\AutoHotkey64.exe"),
+                  r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe",
+                  os.path.expandvars(r"%PROGRAMFILES%\AutoHotkey\v2\AutoHotkey64.exe")):
+            if os.path.exists(c):
+                print("  found:", c)
+                return
+        print("  NOT found. Install it:  winget install AutoHotkey.AutoHotkey")
+        print("  (the numpad keys won't work without it; the status LEDs still will.)")
+    elif IS_MAC:
+        step("checking the macOS input layer (pyobjc CGEventTap)")
+        try:
+            import Quartz  # noqa: F401
+            print("  pyobjc present.")
+        except Exception:
+            print("  pyobjc NOT importable yet; re-run after the deps install.")
+        print("  macOS needs two permissions for the app that runs the daemon")
+        print("  (System Settings > Privacy & Security):")
+        print("   - Input Monitoring  - to drive the keyboard LEDs over HID")
+        print("   - Accessibility     - to intercept the numpad keys (numpad_mac.py)")
+    else:
+        step("input layer")
+        print(f"  no numpad input layer for platform {sys.platform!r}; LEDs/screen only.")
 
 
 def check_keyboard():
     step("checking the keyboard")
     try:
-        import hid
-    except Exception:
-        print("  hidapi not importable yet; re-run after it installs.")
+        import devices.ctrl100 as device
+    except Exception as e:
+        print("  could not import the device layer yet:", e)
         return
-    found = any(b"&MI_02#" in d["path"] for d in hid.enumerate(0x1EA7, 0x6199))
-    print("  CTRL100 detected." if found else
-          "  CTRL100 NOT detected - plug it in via USB (VID 1EA7 PID 6199).")
+    try:
+        leds = device.make_leds().open()   # uses the cross-platform interface picker
+        leds.close()
+        print("  CTRL100 detected - LED interface opened OK.")
+    except Exception as e:
+        print("  CTRL100 LED interface not available:", e)
+        print("  plug it in via USB (VID 1EA7 PID 6199)" +
+              ("; grant Input Monitoring when macOS prompts, then re-run." if IS_MAC else "."))
 
 
 if __name__ == "__main__":
     install_dep()
     wire_hooks()
-    check_ahk()
+    check_input_layer()
     check_keyboard()
     print("\nDone. Restart the Claude Code desktop app; the daemon auto-starts on")
-    print("first session activity. Turn NumLock OFF to use the numpad console.")
+    print("first session activity.")
+    if IS_WIN:
+        print("Turn NumLock OFF to use the numpad console.")
+    elif IS_MAC:
+        print("Press the NumLock/Clear key (top-left of the numpad) to toggle the")
+        print("console on/off. Grant Input Monitoring + Accessibility when prompted.")

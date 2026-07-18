@@ -36,19 +36,35 @@ def daemon_up():
 
 
 def ensure_daemon():
-    """Start daemon.py detached in the background if it isn't already up."""
+    """Start daemon.py detached in the background if it isn't already up.
+
+    The interpreter is sys.executable - i.e. whatever python the hook command in
+    settings.json invokes - so on macOS the installer wires the venv python (which
+    has hidapi/pyusb/pyobjc) and the daemon inherits it.
+    """
     if daemon_up():
         return
-    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    exe = pyw if os.path.exists(pyw) else sys.executable
-    DETACHED, NEW_GROUP = 0x00000008, 0x00000200
     try:
         log = open(os.path.join(DAEMON_DIR, "daemon.log"), "a")
-        subprocess.Popen(
-            [exe, os.path.join(DAEMON_DIR, "daemon.py")],
-            cwd=DAEMON_DIR, stdout=log, stderr=subprocess.STDOUT,
-            creationflags=DETACHED | NEW_GROUP, close_fds=True,
-        )
+        daemon_py = os.path.join(DAEMON_DIR, "daemon.py")
+        if sys.platform == "win32":
+            # pythonw.exe avoids a console window; DETACHED|NEW_GROUP fully detach.
+            pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            exe = pyw if os.path.exists(pyw) else sys.executable
+            DETACHED, NEW_GROUP = 0x00000008, 0x00000200
+            subprocess.Popen(
+                [exe, daemon_py], cwd=DAEMON_DIR,
+                stdout=log, stderr=subprocess.STDOUT,
+                creationflags=DETACHED | NEW_GROUP, close_fds=True,
+            )
+        else:
+            # POSIX (macOS/Linux): start_new_session detaches it into its own
+            # process group so it outlives this short-lived hook process.
+            subprocess.Popen(
+                [sys.executable, daemon_py], cwd=DAEMON_DIR,
+                stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True, close_fds=True,
+            )
     except Exception:
         return
     for _ in range(25):          # wait up to ~5s for it to bind the port

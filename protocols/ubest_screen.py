@@ -72,6 +72,13 @@ class UbestScreen:
                                      backend=libusb_package.get_libusb1_backend())
             if self.dev is None:
                 return self
+            # macOS libusb is stricter than Windows WinUSB and wants the device
+            # configured before an interface can be claimed. Harmless on Windows
+            # (already configured); tolerate the call failing if it's set.
+            try:
+                self.dev.set_configuration()
+            except Exception:
+                pass
             try:
                 usb.util.claim_interface(self.dev, 0)
             except Exception:

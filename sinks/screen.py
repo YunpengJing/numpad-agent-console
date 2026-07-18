@@ -17,9 +17,24 @@ except Exception:
 
 
 def _font(sz):
-    # Microsoft YaHei first: covers Latin + CJK so Chinese titles render
+    # A CJK-capable font FIRST so Chinese titles render, and only fall back to a
+    # Latin-only face if none is found (that face would draw CJK as boxes). Order:
+    # Windows (Microsoft YaHei), then macOS CJK faces - PingFang is absent on some
+    # macOS installs, so Hiragino Sans GB / STHeiti / Songti / Arial Unicode back it
+    # up before the Latin-only Helvetica - then common Linux CJK fonts.
     for p in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\msyh.ttf",
-              r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"):
+              r"C:\Windows\Fonts\segoeui.ttf",
+              "/System/Library/Fonts/PingFang.ttc",
+              "/System/Library/Fonts/Hiragino Sans GB.ttc",
+              "/System/Library/Fonts/STHeiti Medium.ttc",
+              "/System/Library/Fonts/STHeiti Light.ttc",
+              "/System/Library/Fonts/Supplemental/Songti.ttc",
+              "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+              "/Library/Fonts/Arial Unicode.ttf",
+              "/System/Library/Fonts/Helvetica.ttc",
+              "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+              "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
         try:
             return ImageFont.truetype(p, sz)
         except Exception:

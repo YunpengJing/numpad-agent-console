@@ -5,7 +5,8 @@ local HTTP API; it contains no device, protocol, or agent specifics itself.
   source   sources.claude_code   hook events  -> neutral state updates
   state    core.state            the neutral SessionStore (single source of truth)
   sinks    sinks.leds / .screen  render state onto the keyboard LEDs / IPS screen
-  controls controls.hotkeys      the AHK numpad layer + NumLock gating
+  controls controls.hotkeys      the numpad input layer + mode gating (AHK/NumLock
+                                 on Windows, CGEventTap/pushed mode on macOS)
 
 Swap devices via devices/, protocols via protocols/, the agent via sources/ -
 none of that touches this file.
@@ -14,7 +15,9 @@ Endpoints (127.0.0.1):
   POST /hook   Claude Code hook events. A mutating PreToolUse BLOCKS the response
                until +/- is pressed (only with --enforce), then returns
                {"decision": "allow"|"deny"}. Default mode never blocks.
-  POST /key    a numpad keypress from the AHK layer: {"key": "1".."6"|"+"|"-"|"."}
+  POST /key    a numpad keypress from the input layer: {"key": "1".."6"|"+"|"-"|"."}
+  POST /mode   macOS input layer pushes the console-mode toggle: {"console": bool}
+               (Windows reads NumLock directly and never calls this)
   GET  /state  JSON snapshot (debugging)
 
 Run:  python daemon.py            (--no-leds to run headless; --enforce to gate)
@@ -36,11 +39,27 @@ from sources.claude_code import ClaudeCodeSource
 HOST, PORT = "127.0.0.1", 9333
 APPROVAL_TIMEOUT = 600       # seconds Claude Code waits on a blocking hook
 SCREEN_MIN_INTERVAL = 2.0    # rate-limit full-frame screen uploads
+# macOS only: briefly pause LED writes right after a keypress. Physical key input
+# (the keyboard's iface 0, OS-owned) concurrent with our LED writes (iface 2) can
+# stress the CTRL100's USB/firmware on macOS until it drops off the bus; skipping
+# writes for a moment around each press avoids that contention. Windows is fine and
+# never consults this.
+INPUT_LED_PAUSE = 0.25
+_last_input = 0.0
+
+
+def _mark_input():
+    global _last_input
+    _last_input = time.time()
 
 
 def on_key(store, key):
+    _mark_input()
     if key in device.SESSION_KEYS:
         store.select_slot(device.SESSION_KEYS.index(key))   # slot = position in the device's key list
+        hotkeys.jump_to(key)          # macOS: focus app + Cmd+<n>; Windows: no-op (AHK did it)
+    elif key == "0":
+        hotkeys.voice_toggle()        # macOS: focus app + Cmd+D; Windows: no-op (AHK did it)
     elif key == "+":
         store.resolve("allow")
     elif key == "-":
@@ -85,6 +104,12 @@ def make_handler(store, source):
                     self._json(200, {"ok": True})
             elif self.path == "/key":
                 self._json(200, on_key(store, ev.get("key", "")))
+            elif self.path == "/mode":
+                # macOS input layer pushes the console-mode toggle here (no
+                # readable NumLock on macOS). {"console": true|false}
+                _mark_input()   # NumLock is a keypress too - pause LEDs briefly
+                hotkeys.set_mode(bool(ev.get("console", True)))
+                self._json(200, {"ok": True, "console": not hotkeys.passthrough()})
             else:
                 self._json(404, {"error": "not found"})
     return H
@@ -93,6 +118,9 @@ def make_handler(store, source):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-leds", action="store_true")
+    ap.add_argument("--no-input", action="store_true",
+                    help="don't auto-launch the numpad input layer "
+                         "(LEDs/screen only; useful for testing the tap separately)")
     ap.add_argument("--enforce", action="store_true",
                     help="also gate tool approvals on +/- keypress "
                          "(default: lights only, never blocks anything)")
@@ -116,8 +144,12 @@ def main():
             print("keyboard connected.")
         except Exception as e:
             print(f"keyboard not connected yet ({e}); will attach when plugged in.")
-    led_sink = LedSink(leds, device) if leds is not None else None
-    hotkeys.spawn_ahk()   # auto-launch the numpad hotkey layer (idempotent)
+    # macOS: no pulsing (breathe=False) - the per-frame LED writes it needs collide
+    # with the keyboard's USB input and drop the CTRL100 off the bus. See LedSink.
+    led_sink = (LedSink(leds, device, breathe=(sys.platform != "darwin"))
+                if leds is not None else None)
+    if not args.no_input:
+        hotkeys.spawn()   # auto-launch the numpad input layer for this OS (idempotent)
 
     # -- IPS screen (optional) ---------------------------------------------
     screen_sink = ScreenSink(device.make_screen().open(), device.SCREEN_W, device.SCREEN_H)
@@ -131,9 +163,10 @@ def main():
     stop = threading.Event()
 
     # LED animator - self-healing: (re)connects the keyboard on plug-in / after an
-    # unplug, and drives the keys only while NumLock is OFF (console layer). When
-    # NumLock is ON we release the keyboard to its own firmware effect; state keeps
-    # tracking in the background regardless.
+    # unplug, and drives the keys only while the console owns the numpad. When it
+    # doesn't (Windows: NumLock ON; macOS: console mode off) we release the keyboard
+    # to its own firmware effect; state keeps tracking in the background regardless.
+    # hotkeys.passthrough() hides the OS difference behind one call.
     def animate():
         frame = 0
         painting = False
@@ -149,7 +182,7 @@ def main():
                             print("[leds] connected", flush=True)
                     time.sleep(0.2)
                     continue
-                if hotkeys.numlock_on():
+                if hotkeys.passthrough():
                     if painting:
                         led_sink.restore()
                         painting = False
@@ -157,8 +190,14 @@ def main():
                     if not painting:
                         led_sink.enter()
                         painting = True
-                    led_sink.render(store, frame)
-                    frame += 1
+                    # macOS: hold off writing LEDs for a moment right after a
+                    # keypress so our iface-2 writes don't collide with the
+                    # keyboard's own USB input and knock the CTRL100 off the bus.
+                    if sys.platform == "darwin" and (time.time() - _last_input) < INPUT_LED_PAUSE:
+                        pass
+                    else:
+                        led_sink.render(store, frame)
+                        frame += 1
             except Exception as e:
                 # unplug / sleep-resume / interface grabbed: drop the dead handle
                 # so the reconnect path above re-acquires it (e.g. after a Mac<->PC swap)
@@ -218,7 +257,7 @@ def main():
     threading.Thread(target=watchdog, daemon=True).start()
 
     srv = ThreadingHTTPServer((HOST, PORT), make_handler(store, source))
-    print(f"daemon listening on http://{HOST}:{PORT}  (POST /hook, POST /key, GET /state)")
+    print(f"daemon listening on http://{HOST}:{PORT}  (POST /hook, POST /key, POST /mode, GET /state)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -6,3 +6,8 @@ hidapi
 Pillow
 pyusb
 libusb-package
+
+# macOS only: the numpad input layer is a Quartz CGEventTap (pyobjc). Ignored on
+# Windows, where the input layer is AutoHotkey.
+pyobjc-framework-Quartz; sys_platform == "darwin"
+pyobjc-framework-Cocoa; sys_platform == "darwin"

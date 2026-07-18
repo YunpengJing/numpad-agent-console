@@ -8,6 +8,9 @@ OpenAI's *Codex Micro*, but open, and for Claude Code.
 > Glance at the numpad to see which of your sessions is thinking / done / waiting,
 > press a key to jump straight to it, and dictate + send without leaving the keyboard.
 
+**Runs on Windows and macOS** — one codebase, with the OS-specific input layer
+selected at runtime.
+
 <p align="center">
   <img src="docs/hero.jpg" width="500"
        alt="CTRL100 numpad running the console: the IPS screen lists two Claude Code sessions — 测试 (thinking, blue) and Agent keyboard interaction analysis (done, green) — and the matching session keys glow blue and green"><br>
@@ -24,7 +27,9 @@ other is present.
 
 ### The numpad — per-key status + hotkeys
 
-With **NumLock off**, the numpad becomes an agent console:
+Turn the **console on** — NumLock **off** on Windows, or press the
+**NumLock/Clear** key (top-left of the numpad) on macOS — and the numpad becomes
+an agent console:
 
 | Key | Action |
 |---|---|
@@ -32,10 +37,12 @@ With **NumLock off**, the numpad becomes an agent console:
 | **0** | Toggle voice recording (push-to-talk). |
 | **Enter** | Send the current message. |
 
-With **NumLock on**, it's just a normal numpad again — the tool completely gets
-out of the way (keys type numbers, the keyboard shows its own lighting).
+Turn the **console off** — NumLock **on** on Windows, or press **NumLock/Clear**
+again on macOS — and it's just a normal numpad (keys type numbers, the keyboard
+shows its own lighting).
 
-**Status colors** (only the session keys light up; the currently-focused session pulses):
+**Status colors** (only the session keys light up; the focused session **pulses**
+on Windows and stays **brighter** on macOS):
 
 | Color | Meaning |
 |---|---|
@@ -71,14 +78,26 @@ same and the screen is simply left alone.
 
 ## Requirements
 
+**Both platforms:**
 - A **FOCUS LAB CTRL100** keyboard (also sold as **Siukie CTRL100**), USB-wired.
-- **Windows 10/11**.
 - The **Claude Code desktop app**.
-- **Python 3.9+** and **AutoHotkey v2** (`winget install AutoHotkey.AutoHotkey`).
+- **Python 3.9+**.
 - *Optional, for the IPS screen:* `Pillow`, `pyusb`, `libusb-package`
   (`install.py` installs these automatically; the LEDs don't need them).
 
+**Windows 10/11:**
+- **AutoHotkey v2** (`winget install AutoHotkey.AutoHotkey`) for the numpad hotkey layer.
+
+**macOS:**
+- `pyobjc` (`install.py` installs it) — the numpad input layer is a built-in
+  Quartz event tap, so there's **nothing extra to install** like AutoHotkey.
+- Two permissions in **System Settings › Privacy & Security** (granted once):
+  **Input Monitoring** (to drive the LEDs over HID) and **Accessibility** (to
+  intercept the numpad keys). See [Install (macOS)](#install-macos).
+
 ## Install
+
+### Install (Windows)
 
 ```bat
 git clone https://github.com/YunpengJing/numpad-agent-console.git
@@ -93,7 +112,37 @@ AutoHotkey and the keyboard are present. Then **restart the Claude Code app**.
 That's it — the daemon and hotkey layer **auto-start** the first time a Claude
 Code session does anything. Turn NumLock off and use the numpad.
 
-To remove it later: `python uninstall.py` (restores your settings, then restart the app).
+### Install (macOS)
+
+Use a virtual environment so the hook launches a Python that has the deps
+(macOS's system Python is externally managed):
+
+```bash
+git clone https://github.com/YunpengJing/numpad-agent-console.git
+cd numpad-agent-console
+python3 -m venv .venv
+.venv/bin/python install.py
+```
+
+Run `install.py` **with the venv's Python** (as above): it records that
+interpreter in the hook command, installs the deps (`hidapi`, the screen packages,
+and `pyobjc`), wires the hooks, and checks the keyboard. Then:
+
+1. **Grant the two permissions** to the **Claude** app in *System Settings ›
+   Privacy & Security*: **Input Monitoring** and **Accessibility**. macOS prompts
+   the first time the daemon opens the keyboard / creates the key tap — approve
+   both. (These are attributed to `/Applications/Claude.app`, the app that spawns
+   the daemon.)
+2. **Restart the Claude Code app.**
+
+The daemon + input layer **auto-start** on the first session activity. Press the
+**NumLock/Clear** key (top-left of the numpad) to switch the console on; press it
+again to go back to a normal numpad.
+
+### Removing it
+
+`python uninstall.py` (restores your settings) — then restart the app. On macOS
+run it with the same venv Python.
 
 ---
 
@@ -124,9 +173,15 @@ release note says the hooks, settings, or dependencies changed.
 ```
 Claude Code app ──hooks──►  cc_hook.py  ──HTTP──►  daemon.py  ──►  keyboard LEDs + screen
       ▲                                                 ▲
-      │  Ctrl+N / Ctrl+D / Enter                        │  /key
-      └───────────  controls/numpad.ahk  ◄──────────────┘  (numpad keypresses)
+      │  Ctrl/Cmd+N · Ctrl/Cmd+D · Enter                │  /key · /mode
+      └──  controls/numpad.ahk  (Windows)  ◄────────────┘  (numpad keypresses)
+           controls/numpad_mac.py (macOS)
 ```
+
+The input layer is the only OS-specific piece. On **Windows** it's an AutoHotkey
+script (`numpad.ahk`); on **macOS** it's a pure-Python Quartz event tap
+(`numpad_mac.py`). Both grab the numpad, POST keypresses to the daemon, and send
+the app its jump/voice shortcuts (`Ctrl+…` on Windows, `Cmd+…` on macOS).
 
 Internally the daemon is split into small, swappable layers, so you can add a new
 **device**, wire **protocol**, or **agent** without touching the rest:
@@ -138,12 +193,13 @@ Internally the daemon is split into small, swappable layers, so you can add a ne
 | **protocol** | `protocols/` | Reusable wire protocols. `openrgb_hid.py` = QMK per-key RGB over vendor HID; `ubest_screen.py` = the IPS screen's WinUSB image protocol. Device specifics are injected, not baked in. |
 | **device** | `devices/` | A board descriptor. `ctrl100.py` binds the protocols to the CTRL100's USB IDs, numpad→LED map, and screen size. |
 | **sink** | `sinks/` | Render the neutral state onto hardware. `leds.py` paints the session keys; `screen.py` draws the status panel. |
-| **controls** | `controls/` | The OS input layer. `hotkeys.py` launches the AHK layer and reads NumLock; `numpad.ahk` is that layer. |
+| **controls** | `controls/` | The OS input layer. `hotkeys.py` is the cross-platform seam (`spawn` / `passthrough` / mode) + the app shortcuts; `numpad.ahk` is the Windows layer, `numpad_mac.py` the macOS event tap. |
 
 `daemon.py` is just the orchestrator: it wires source → core → sinks, serves the
-local HTTP API (`/hook`, `/key`, `/state`), and runs the render loops. It holds no
-device, protocol, or agent specifics itself, and only drives the keyboard while
-NumLock is off.
+local HTTP API (`/hook`, `/key`, `/mode`, `/state`), and runs the render loops. It
+holds no device, protocol, or agent specifics itself, and only drives the keyboard
+LEDs while the console is on (Windows reads NumLock directly; macOS's input layer
+pushes the toggle via `/mode`, since macOS has no readable NumLock state).
 
 - The CTRL100 ships with **closed firmware**, but it implements the community
   **QMK "OpenRGB" direct-control protocol** on a vendor HID interface (usage page
@@ -152,21 +208,30 @@ NumLock is off.
   numpad→LED map was built. All writes are volatile — nothing is flashed.
 - **`hooks/cc_hook.py`** bridges Claude Code's hooks to the daemon and
   auto-starts it. It fails open — if the daemon is down it never blocks the app.
-- **`controls/numpad.ahk`** is the NumLock-off hotkey layer: **1–6** bring the app
-  to the front and send `Ctrl+<n>` (the app's jump-to-session shortcut); **0**
-  sends `Ctrl+D` (voice); **Enter** passes through to send.
+- **The input layer** maps the numpad while the console is on: **1–6** bring the
+  app to the front and send the jump-to-session shortcut (`Ctrl+<n>` on Windows,
+  `Cmd+<n>` on macOS); **0** sends the voice shortcut (`Ctrl+D` / `Cmd+D`);
+  **Enter** passes through to send. On macOS the tap runs a deliberately minimal
+  callback (it only forwards keys) and the daemon performs the app focus +
+  keystroke, so a modifying event tap can never stall the input stream.
 
 ---
 
 ## Limitations (read this before you build on it)
 
-- **Windows only.** It uses Windows HID, AutoHotkey, and Win32 window focus.
+- **Windows and macOS.** One codebase; the OS-specific bits live in `controls/`
+  and behind `sys.platform`. Not tested on Linux.
 - **Claude Code desktop app only.** It relies on the app's session sidebar, its
-  `Ctrl+<number>` jump-to-session and `Ctrl+D` voice shortcuts, and hooks.
+  jump-to-session (`Ctrl`/`Cmd`+`<number>`) and voice (`Ctrl`/`Cmd`+`D`)
+  shortcuts, and hooks.
 - **This exact keyboard only.** The USB IDs (`1EA7:6199`) and the numpad→LED
   index map are specific to the CTRL100.
 - **Session switching is best-effort.** The app has no API to activate a
-  specific session, so we use its `Ctrl+<number>` shortcut + the sidebar order.
+  specific session, so we use its jump-to-session shortcut + the sidebar order.
+- **macOS specifics:** needs **Input Monitoring** + **Accessibility** granted to
+  the Claude app; the selected key is a **static** brighter color rather than
+  pulsing (the per-frame writes a pulse needs can knock the CTRL100 off the USB
+  bus on macOS); and jump-to-session has a slight (~0.5 s) focus delay.
 - Not implemented: approve/reject (`+`/`-`), the reasoning dial (`/` `*`),
   keys `7/8/9`. The daemon already models approvals (see `--enforce`), they're
   just not wired to keys in this build.
@@ -175,8 +240,9 @@ NumLock is off.
 
 The hardest part of this project was that the CTRL100's firmware is closed: we
 had to reverse-engineer its vendor lighting protocol and hard-code a
-device-specific LED map, and the result only runs on Windows. If you're picking
-hardware to build something like this, choose a board running **open firmware**.
+device-specific LED map (and work around macOS quirks like the board dropping off
+USB under a per-frame LED pulse). If you're picking hardware to build something
+like this, choose a board running **open firmware**.
 Concretely, best to worst fit for this use case:
 
 - **QMK + the OpenRGB module** — *best fit.* This is literally the protocol the
@@ -207,10 +273,10 @@ Everything here was reverse-engineered and verified on exactly this setup:
 |---|---|
 | Keyboard | FOCUS LAB CTRL100 (USB-wired), `VID 0x1EA7 PID 0x6199` |
 | Lighting protocol | QMK OpenRGB direct, protocol v12; `OPENRGB_DIRECT` effect = index 42; 99 LEDs |
-| OS | Windows 10 / 11 (developed on Windows 10 22H2) |
-| Claude Code app | desktop app (developed on 1.20.x) |
-| Python | 3.12.10 + `hidapi` |
-| AutoHotkey | v2.0.26 |
+| OS | Windows 10 / 11 (developed on Windows 10 22H2); macOS (Apple Silicon) |
+| Claude Code app | desktop app (Windows 1.20.x; macOS 2.1.x, bundle `com.anthropic.claudefordesktop`) |
+| Python | Windows: 3.12.10 + `hidapi`. macOS: 3.9 in a venv + `hidapi`, `pyobjc`, `pyusb`, `libusb-package`, `Pillow` |
+| Input layer | Windows: AutoHotkey v2.0.26. macOS: built-in Quartz `CGEventTap` (pyobjc) |
 
 Other CTRL100 firmware revisions may expose a different effect index or protocol
 version — the descriptor assumes `OPENRGB_DIRECT = 42`; adjust `DIRECT_MODE` in
@@ -240,7 +306,7 @@ stays the same. To drive a **different agent** instead of Claude Code, replace
 | `devices/ctrl100.py` | CTRL100 descriptor: USB IDs, numpad→LED map, screen size. |
 | `sources/claude_code.py` | Claude Code hooks → neutral session state. |
 | `sinks/` | Renderers: `leds.py` (session keys), `screen.py` (status panel). |
-| `controls/` | `hotkeys.py` (NumLock + AHK launch) + `numpad.ahk` (hotkey layer). |
+| `controls/` | `hotkeys.py` (cross-platform seam: spawn/mode + app shortcuts) + `numpad.ahk` (Windows layer) + `numpad_mac.py` (macOS Quartz event tap). |
 | `daemon.py` | Orchestrator: wires the layers, HTTP API, render loops. |
 | `hooks/cc_hook.py` | Claude Code hook bridge + daemon auto-start. |
 | `install.py` / `uninstall.py` | Set up / remove the hooks. |

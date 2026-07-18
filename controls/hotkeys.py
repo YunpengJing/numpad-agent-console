@@ -67,25 +67,81 @@ def set_mode(console_on):
 _MAC_CHAR_KC = {"1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22,
                 "7": 26, "8": 28, "9": 25, "0": 29, "d": 2}
 
-
-def _mac_focus_and_key(char):
+# Import pyobjc + build the event source ONCE at load, not per keypress, so the
+# first jump isn't slowed by importing Quartz/AppKit. Absent/failed -> no-op jump.
+if sys.platform == "darwin":
     try:
         import Quartz
         import AppKit
+        _MAC_EVSRC = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+        # warm up the Quartz paths at startup (their first calls cost ~80ms total)
+        # so even the first jump is instant, not just the ones after.
+        Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+        _we = Quartz.CGEventCreateKeyboardEvent(_MAC_EVSRC, 0, True)  # create only, not posted
+        Quartz.CGEventSetFlags(_we, Quartz.kCGEventFlagMaskCommand)
     except Exception:
+        Quartz = AppKit = _MAC_EVSRC = None
+else:
+    Quartz = AppKit = _MAC_EVSRC = None
+
+
+def _frontmost_bundle():
+    """Bundle id of the frontmost app, read from the window server so it's accurate
+    from a background thread. NSWorkspace.frontmostApplication() caches its value
+    without a run loop, so a daemon thread polling it sees a stale answer; the
+    window-server list does not. Needs no extra permission - the owner PID and layer
+    come back without Screen Recording (only window titles would need it)."""
+    try:
+        wins = Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly
+            | Quartz.kCGWindowListExcludeDesktopElements,
+            Quartz.kCGNullWindowID)
+        for w in wins:                         # front-to-back order
+            if w.get("kCGWindowLayer", 1) == 0:  # 0 = a normal app window
+                app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                    w.get("kCGWindowOwnerPID"))
+                return app.bundleIdentifier() if app is not None else None
+        return None
+    except Exception:
+        return None
+
+
+def _mac_focus():
+    """Bring Claude to the front, returning True once it's really frontmost.
+
+    NSRunningApplication.activate() is silently ignored from a background process
+    on recent macOS, so we go through LaunchServices (`open -b <bundle>`) and then
+    wait for the app to really become frontmost - the equivalent of AutoHotkey's
+    WinActivate + WinWaitActive. Returns fast when Claude is already frontmost.
+    """
+    if _frontmost_bundle() == MAC_APP_BUNDLE:
+        return True
+    try:
+        subprocess.run(["open", "-b", MAC_APP_BUNDLE], timeout=2,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+    deadline = time.time() + 1.0
+    while time.time() < deadline:
+        if _frontmost_bundle() == MAC_APP_BUNDLE:
+            time.sleep(0.03)                   # let the window settle before typing
+            return True
+        time.sleep(0.02)
+    return _frontmost_bundle() == MAC_APP_BUNDLE
+
+
+def _mac_focus_and_key(char):
+    if Quartz is None or AppKit is None:
+        return
+    kc = _MAC_CHAR_KC.get(char)
+    if kc is None:
         return
     try:
-        apps = AppKit.NSRunningApplication.runningApplicationsWithBundleIdentifier_(
-            MAC_APP_BUNDLE)
-        if apps:
-            apps[0].activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
-        time.sleep(0.05)                       # let the app come frontmost
-        kc = _MAC_CHAR_KC.get(char)
-        if kc is None:
-            return
-        src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+        if not _mac_focus():
+            return                             # couldn't focus Claude; don't send the shortcut elsewhere
         for is_down in (True, False):          # Cmd+<key> down then up
-            e = Quartz.CGEventCreateKeyboardEvent(src, kc, is_down)
+            e = Quartz.CGEventCreateKeyboardEvent(_MAC_EVSRC, kc, is_down)
             Quartz.CGEventSetFlags(e, Quartz.kCGEventFlagMaskCommand)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
     except Exception as ex:

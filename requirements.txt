@@ -1,1 +1,8 @@
+# required: per-key RGB over HID
 hidapi
+
+# optional: the IPS status screen. Without these the LEDs still work and the
+# screen sink simply reports ok=False (no-op).
+Pillow
+pyusb
+libusb-package

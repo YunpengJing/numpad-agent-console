@@ -28,12 +28,20 @@ def step(msg):
 
 
 def install_dep():
-    step("installing Python dependency (hidapi)")
+    step("installing Python dependencies")
     try:
         import hid  # noqa: F401
         print("  hidapi already present.")
     except Exception:
         subprocess.run([sys.executable, "-m", "pip", "install", "hidapi"], check=False)
+    # optional: the IPS status screen. Non-fatal - the LEDs work without these.
+    try:
+        import PIL, usb.core, libusb_package  # noqa: F401
+        print("  screen dependencies already present.")
+    except Exception:
+        print("  installing optional screen deps (Pillow, pyusb, libusb-package)...")
+        subprocess.run([sys.executable, "-m", "pip", "install",
+                        "Pillow", "pyusb", "libusb-package"], check=False)
 
 
 def wire_hooks():

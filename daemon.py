@@ -1,234 +1,55 @@
 """
-daemon.py - the brain of the CTRL100 agent keyboard.
+daemon.py - the orchestrator. Wires the four layers together and serves the
+local HTTP API; it contains no device, protocol, or agent specifics itself.
 
-Receives Claude Code hook events over HTTP, tracks per-session state, paints the
-numpad status LEDs (via ctrl100_leds), and handles blocking tool approvals that
-are answered by pressing +/- on the keyboard.
+  source   sources.claude_code   hook events  -> neutral state updates
+  state    core.state            the neutral SessionStore (single source of truth)
+  sinks    sinks.leds / .screen  render state onto the keyboard LEDs / IPS screen
+  controls controls.hotkeys      the AHK numpad layer + NumLock gating
 
-Endpoints (all on 127.0.0.1):
-  POST /hook   Claude Code hook events. For a permission request it BLOCKS the
-               response until the user presses +/- (or it times out), then returns
-               {"decision": "allow"|"deny"}.
-  POST /key    a numpad keypress from the AHK layer: {"key": "1".."6"|"+"|"-"|...}
+Swap devices via devices/, protocols via protocols/, the agent via sources/ -
+none of that touches this file.
+
+Endpoints (127.0.0.1):
+  POST /hook   Claude Code hook events. A mutating PreToolUse BLOCKS the response
+               until +/- is pressed (only with --enforce), then returns
+               {"decision": "allow"|"deny"}. Default mode never blocks.
+  POST /key    a numpad keypress from the AHK layer: {"key": "1".."6"|"+"|"-"|"."}
   GET  /state  JSON snapshot (debugging)
 
-Run:  python daemon.py         (add --no-leds to run without the keyboard attached)
+Run:  python daemon.py            (--no-leds to run headless; --enforce to gate)
 """
 import argparse
-import ctypes
 import json
-import math
-import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import ctrl100_leds as L
-
-HERE = os.path.dirname(os.path.abspath(__file__))
+import devices.ctrl100 as device
+from controls import hotkeys
+from core.state import SessionStore
+from sinks.leds import LedSink
+from sinks.screen import ScreenSink
+from sources.claude_code import ClaudeCodeSource
 
 HOST, PORT = "127.0.0.1", 9333
-APPROVAL_TIMEOUT = 600         # seconds Claude Code waits on a hook
-
-_user32 = ctypes.WinDLL("user32")
-
-
-def numlock_on():
-    """True when NumLock is ON (numpad typing numbers). When ON we hand the
-    keyboard back to its normal effect and stay out of the way entirely."""
-    return bool(_user32.GetKeyState(0x90) & 1)
+APPROVAL_TIMEOUT = 600       # seconds Claude Code waits on a blocking hook
+SCREEN_MIN_INTERVAL = 2.0    # rate-limit full-frame screen uploads
 
 
-AHK_SCRIPT = os.path.join(HERE, "numpad.ahk")
+def on_key(store, key):
+    if key in device.SESSION_KEYS:
+        store.select_slot(device.SESSION_KEYS.index(key))   # slot = position in the device's key list
+    elif key == "+":
+        store.resolve("allow")
+    elif key == "-":
+        store.resolve("deny")
+    elif key == ".":
+        store.jump_waiting()
+    return {"ok": True}
 
 
-def _find_ahk():
-    for c in (os.path.expandvars(r"%LOCALAPPDATA%\Programs\AutoHotkey\v2\AutoHotkey64.exe"),
-              r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe",
-              os.path.expandvars(r"%PROGRAMFILES%\AutoHotkey\v2\AutoHotkey64.exe")):
-        if os.path.exists(c):
-            return c
-    return None
-
-
-def _spawn_ahk():
-    """Launch the hotkey layer. #SingleInstance Force makes this idempotent."""
-    import subprocess
-    exe = _find_ahk()
-    if not exe:
-        print("AutoHotkey v2 not found; hotkey layer not started (keys won't work).")
-        return
-    try:
-        subprocess.Popen([exe, AHK_SCRIPT],
-                         creationflags=0x00000008 | 0x00000200, close_fds=True)
-        print("hotkey layer launched.")
-    except Exception as e:
-        print(f"could not launch hotkey layer: {e}")
-
-# ---- session status model -------------------------------------------------
-EMPTY, IDLE, THINKING, WAIT_APPROVAL, WAIT_INPUT, DONE, ERROR = (
-    "empty", "idle", "thinking", "wait_approval", "wait_input", "done", "error")
-
-STATUS_COLOR = {
-    EMPTY: L.BLACK, IDLE: L.WHITE, THINKING: L.BLUE,
-    WAIT_APPROVAL: L.AMBER, WAIT_INPUT: L.AMBER, DONE: L.GREEN, ERROR: L.RED,
-}
-PULSE = {THINKING, WAIT_APPROVAL, WAIT_INPUT}     # statuses that breathe
-
-# tools that never need keyboard approval (read-only) -> auto-allowed silently
-AUTO_ALLOW = {"Read", "Grep", "Glob", "NotebookRead", "TodoWrite", "Task",
-              "WebFetch", "WebSearch", "BashOutput", "ToolSearch"}
-
-
-class Pending:
-    def __init__(self):
-        self.event = threading.Event()
-        self.decision = "deny"     # default-safe if it times out
-
-
-class Brain:
-    def __init__(self, leds, auto_allow_all=False):
-        self.leds = leds
-        self.auto_allow_all = auto_allow_all   # never block (watch-only mode)
-        self.lock = threading.RLock()
-        # sessions ordered newest-first, mirroring the app sidebar:
-        #   order[0] = sidebar #1 = numpad key 1 = Ctrl+1, and so on.
-        self.sess = {}       # sid -> {"status", "cwd", "pending"}
-        self.order = []      # sids, newest first
-        self.selected = None # selected sid (survives reordering)
-
-    def _touch(self, sid, cwd=None):
-        """Return the session record, creating it at the top if new."""
-        if sid not in self.sess:
-            self.sess[sid] = {"status": IDLE, "cwd": cwd, "pending": None}
-            self.order.insert(0, sid)
-        if cwd:
-            self.sess[sid]["cwd"] = cwd
-        return self.sess[sid]
-
-    def _bump(self, sid):
-        """Move a session to the top, mirroring the app sidebar's sort-by-recency:
-        whenever a session gets a new message it jumps to position 1."""
-        if sid in self.order:
-            self.order.remove(sid)
-        self.order.insert(0, sid)
-
-    # -- hook handling ------------------------------------------------------
-    def on_hook(self, ev):
-        """Update state from a Claude Code hook event. Returns a Pending if this
-        call must block for an approval, else None."""
-        name = ev.get("hook_event_name", "")
-        sid = ev.get("session_id") or "unknown"
-        with self.lock:
-            s = self._touch(sid, ev.get("cwd"))
-
-            if name == "SessionStart":
-                s["status"] = IDLE
-            elif name == "UserPromptSubmit":
-                s["status"] = THINKING
-                self.selected = sid          # sending a message = you're focused here
-                                             # -> this session pulses (follows it across reorders)
-            elif name == "PreToolUse":
-                tool = ev.get("tool_name", "")
-                p = Pending()
-                if self.auto_allow_all or tool in AUTO_ALLOW:
-                    s["status"] = THINKING
-                    p.decision = "allow"
-                    p.event.set()            # resolves instantly, no wait
-                else:
-                    s["status"] = WAIT_APPROVAL
-                    s["pending"] = p
-                return p
-            elif name in ("Notification",):
-                msg = (ev.get("message") or "") + (ev.get("matcher") or "")
-                if "permission" in msg.lower() or ev.get("permission_request"):
-                    s["status"] = WAIT_APPROVAL
-                else:
-                    s["status"] = WAIT_INPUT
-            elif name == "PermissionRequest":
-                s["status"] = WAIT_APPROVAL
-                p = Pending()
-                s["pending"] = p
-                return p
-            elif name in ("Stop",):
-                s["status"] = DONE
-            elif name in ("StopFailure",):
-                s["status"] = ERROR
-            elif name in ("SessionEnd",):
-                self.sess.pop(sid, None)
-                if sid in self.order:
-                    self.order.remove(sid)
-                if self.selected == sid:
-                    self.selected = None
-                return None
-            # message-boundary events reorder the session to the top, exactly
-            # like the app sidebar's sort-by-recency (last-message-time).
-            if name in ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure"):
-                self._bump(sid)
-            return None
-
-    # -- keypress handling --------------------------------------------------
-    def on_key(self, key):
-        with self.lock:
-            if key in ("1", "2", "3", "4", "5", "6"):
-                i = int(key) - 1
-                if i < len(self.order):
-                    sid = self.order[i]
-                    self.selected = sid                 # the app jump (Ctrl+N) is
-                    if self.sess[sid]["status"] == DONE:  # done by AHK; here we
-                        self.sess[sid]["status"] = IDLE   # select + mark read
-            elif key == "+":
-                self._resolve("allow")
-            elif key == "-":
-                self._resolve("deny")
-            elif key == ".":
-                self._jump_waiting()
-        return {"ok": True}
-
-    def _resolve(self, decision):
-        sid = self.selected
-        if sid is None or self.sess.get(sid, {}).get("pending") is None:
-            waits = [x for x in self.order if self.sess[x].get("pending")]
-            if len(waits) == 1:
-                sid = waits[0]
-        s = self.sess.get(sid) if sid else None
-        if s and s.get("pending"):
-            p = s["pending"]
-            p.decision = decision
-            p.event.set()
-            s["pending"] = None
-            s["status"] = THINKING if decision == "allow" else IDLE
-
-    def _jump_waiting(self):
-        waits = [x for x in self.order
-                 if self.sess[x]["status"] in (WAIT_APPROVAL, WAIT_INPUT)]
-        if waits:
-            self.selected = waits[0]
-
-    # -- rendering ----------------------------------------------------------
-    def render(self, frame):
-        """Status colour lives ONLY on the 6 session keys, ordered newest-first
-        to mirror the app sidebar (key 1 = sidebar #1). The selected session
-        pulses; command keys are never status-lit."""
-        if not self.leds:
-            return
-        with self.lock:
-            for i, key in enumerate(L.SESSION_KEYS):
-                sid = self.order[i] if i < len(self.order) else None
-                if sid is None:
-                    self.leds.set_key(key, L.BLACK)
-                    continue
-                st = self.sess[sid]["status"]
-                base = STATUS_COLOR[st]
-                if sid == self.selected and st != EMPTY:
-                    f = 0.1 + 0.9 * (0.5 + 0.5 * math.sin(frame * 0.25))
-                    col = tuple(int(c * f) for c in base)
-                else:
-                    col = base
-                self.leds.set_key(key, col)
-
-
-def make_handler(brain):
+def make_handler(store, source):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -243,15 +64,7 @@ def make_handler(brain):
 
         def do_GET(self):
             if self.path == "/state":
-                with brain.lock:
-                    slots = []
-                    for i in range(6):
-                        sid = brain.order[i] if i < len(brain.order) else None
-                        slots.append(None if sid is None else
-                                     {"sid": sid[:8], "status": brain.sess[sid]["status"],
-                                      "sel": sid == brain.selected})
-                    snap = {"slots": slots, "selected": brain.selected}
-                self._json(200, snap)
+                self._json(200, store.snapshot())
             else:
                 self._json(404, {"error": "not found"})
 
@@ -263,15 +76,14 @@ def make_handler(brain):
             except Exception:
                 ev = {}
             if self.path == "/hook":
-                pending = brain.on_hook(ev)
+                pending = source.handle(ev)
                 if pending is not None:
                     got = pending.event.wait(APPROVAL_TIMEOUT)
-                    decision = pending.decision if got else "deny"
-                    self._json(200, {"decision": decision})
+                    self._json(200, {"decision": pending.decision if got else "deny"})
                 else:
                     self._json(200, {"ok": True})
             elif self.path == "/key":
-                self._json(200, brain.on_key(ev.get("key", "")))
+                self._json(200, on_key(store, ev.get("key", "")))
             else:
                 self._json(404, {"error": "not found"})
     return H
@@ -285,39 +97,90 @@ def main():
                          "(default: lights only, never blocks anything)")
     args = ap.parse_args()
 
-    leds = None
+    store = SessionStore()
+    source = ClaudeCodeSource(store, auto_allow_all=not args.enforce)
+
+    # -- keyboard LEDs (optional) ------------------------------------------
+    led_sink = None
     if not args.no_leds:
-        leds = L.Ctrl100().open()
-        print("keyboard connected.")
+        try:
+            led_sink = LedSink(device.make_leds().open(), device)
+            print("keyboard connected.")
+        except Exception as e:
+            print(f"keyboard LEDs not available ({e}); running without them.")
+    hotkeys.spawn_ahk()   # auto-launch the numpad hotkey layer (idempotent)
 
-    brain = Brain(leds, auto_allow_all=not args.enforce)
-    _spawn_ahk()   # auto-launch the numpad hotkey layer (idempotent)
+    # -- IPS screen (optional) ---------------------------------------------
+    screen_sink = ScreenSink(device.make_screen().open(), device.SCREEN_W, device.SCREEN_H)
+    if screen_sink.ok:
+        print("screen connected.")
+    else:
+        print("screen not available (no device or missing Pillow/pyusb); running without it.")
 
-    # animator thread - only drives the LEDs while NumLock is OFF (console layer).
-    # When NumLock is ON the numpad types numbers and we release the keyboard to
-    # its own firmware effect; state keeps tracking in the background regardless.
     stop = threading.Event()
 
+    # LED animator - drives the keys only while NumLock is OFF (console layer).
+    # When NumLock is ON the numpad types numbers and we release the keyboard to
+    # its own firmware effect; state keeps tracking in the background regardless.
     def animate():
         frame = 0
-        painting = False           # are we currently in direct mode / painting?
+        painting = False
         while not stop.is_set():
-            if numlock_on():
-                if painting:
-                    leds.restore()
-                    painting = False
-            else:
-                if not painting:
-                    leds.enter_direct()
-                    leds.clear()
-                    painting = True
-                brain.render(frame)
-                frame += 1
+            try:
+                if hotkeys.numlock_on():
+                    if painting:
+                        led_sink.restore()
+                        painting = False
+                else:
+                    if not painting:
+                        led_sink.enter()
+                        painting = True
+                    led_sink.render(store, frame)
+                    frame += 1
+            except Exception as e:
+                # a transient HID error (unplug, sleep/resume, interface grabbed)
+                # must not kill the loop; drop to not-painting and retry next tick
+                painting = False
+                print(f"[leds] {e}", flush=True)
+                time.sleep(0.5)
             time.sleep(1 / 20.0)
-    if leds:
-        threading.Thread(target=animate, daemon=True).start()
+    anim_t = None
+    if led_sink:
+        anim_t = threading.Thread(target=animate, daemon=True)
+        anim_t.start()
 
-    srv = ThreadingHTTPServer((HOST, PORT), make_handler(brain))
+    # screen updater - repaint on change only (the ~1.6s upload plus the throttle
+    # keep the rate sane). Keyed on (name, status) rows so pure selection changes,
+    # which the panel doesn't show, don't trigger a needless upload.
+    def screen_loop():
+        last = None
+        while not stop.is_set():
+            store.dirty.wait(timeout=5)
+            store.dirty.clear()
+            time.sleep(0.4)             # let a burst of events settle
+            store.dirty.clear()
+            rows, total = store.rows(limit=4)
+            key = (tuple((n, s) for n, s, _ in rows), total)
+            if key != last:
+                screen_sink.push(store, limit=4)
+                last = key
+                time.sleep(SCREEN_MIN_INTERVAL)
+    if screen_sink.ok:
+        store.dirty.set()               # paint once on startup
+        threading.Thread(target=screen_loop, daemon=True).start()
+
+    # interrupt watchdog - an ESC interrupt fires no Stop hook, so a "thinking"
+    # session would stay lit forever; reconcile it against the transcript.
+    def watchdog():
+        while not stop.is_set():
+            time.sleep(2.0)
+            try:
+                source.reconcile()
+            except Exception as e:
+                print(f"[watchdog] {e}", flush=True)
+    threading.Thread(target=watchdog, daemon=True).start()
+
+    srv = ThreadingHTTPServer((HOST, PORT), make_handler(store, source))
     print(f"daemon listening on http://{HOST}:{PORT}  (POST /hook, POST /key, GET /state)")
     try:
         srv.serve_forever()
@@ -325,10 +188,13 @@ def main():
         pass
     finally:
         stop.set()
-        if leds:
-            time.sleep(0.1)
-            leds.restore()
-            leds.close()
+        if anim_t:
+            anim_t.join(timeout=1.0)   # let the animator finish its cycle before we close the device
+        if led_sink:
+            led_sink.restore()
+            led_sink.leds.close()
+        if screen_sink.ok:
+            screen_sink.screen.close()
         print("stopped, keyboard restored.")
 
 

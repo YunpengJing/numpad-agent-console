@@ -24,6 +24,7 @@ Run:  python daemon.py            (--no-leds to run headless; --enforce to gate)
 """
 import argparse
 import json
+import socket
 import sys
 import threading
 import time
@@ -37,8 +38,10 @@ from sinks.screen import ScreenSink
 from sources.claude_code import ClaudeCodeSource
 
 HOST, PORT = "127.0.0.1", 9333
+LOCK_PORT = 9332             # exclusive single-instance lock (a duplicate daemon exits)
 APPROVAL_TIMEOUT = 600       # seconds Claude Code waits on a blocking hook
 SCREEN_MIN_INTERVAL = 2.0    # rate-limit full-frame screen uploads
+IDLE_SHUTDOWN = 1800         # exit after this many idle seconds, releasing the hardware
 # macOS only: briefly pause LED writes right after a keypress. Physical key input
 # (the keyboard's iface 0, OS-owned) concurrent with our LED writes (iface 2) can
 # stress the CTRL100's USB/firmware on macOS until it drops off the bus; skipping
@@ -51,6 +54,22 @@ _last_input = 0.0
 def _mark_input():
     global _last_input
     _last_input = time.time()
+
+
+def _acquire_singleton():
+    """Exclusive single-instance lock so cc_hook can never run two daemons at once
+    (two daemons both painting the LEDs = HID write contention -> input lag). A
+    plain TCP socket binds exclusively on Windows (SO_REUSEADDR is off by default,
+    unlike the HTTP server), and since nothing ever connects to it there's no
+    TIME_WAIT to block a quick restart. Return the socket (hold it for the process
+    lifetime) or None if another daemon already holds the lock."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind((HOST, LOCK_PORT))
+        s.listen(1)
+        return s
+    except OSError:
+        return None
 
 
 def on_key(store, key):
@@ -69,7 +88,7 @@ def on_key(store, key):
     return {"ok": True}
 
 
-def make_handler(store, source):
+def make_handler(store, source, activity):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -89,6 +108,7 @@ def make_handler(store, source):
                 self._json(404, {"error": "not found"})
 
         def do_POST(self):
+            activity["t"] = time.time()   # any POST is activity; hold off idle shutdown
             n = int(self.headers.get("Content-Length", 0))
             raw = self.rfile.read(n) if n else b"{}"
             try:
@@ -124,12 +144,21 @@ def main():
     ap.add_argument("--enforce", action="store_true",
                     help="also gate tool approvals on +/- keypress "
                          "(default: lights only, never blocks anything)")
+    ap.add_argument("--idle-timeout", type=int, default=IDLE_SHUTDOWN,
+                    help="exit after N idle seconds (no hook/key activity), releasing "
+                         "the keyboard + screen; auto-restarts on the next Claude Code "
+                         "activity. 0 = run forever.")
     args = ap.parse_args()
 
     try:
         sys.stdout.reconfigure(line_buffering=True)   # keep daemon.log live under pythonw
     except Exception:
         pass
+
+    lock = _acquire_singleton()   # noqa: F841 - held for the process lifetime
+    if lock is None:
+        print("another daemon is already running; exiting.", flush=True)
+        return
 
     store = SessionStore()
     source = ClaudeCodeSource(store, auto_allow_all=not args.enforce)
@@ -256,8 +285,25 @@ def main():
                 print(f"[watchdog] {e}", flush=True)
     threading.Thread(target=watchdog, daemon=True).start()
 
-    srv = ThreadingHTTPServer((HOST, PORT), make_handler(store, source))
+    activity = {"t": time.time()}
+    srv = ThreadingHTTPServer((HOST, PORT), make_handler(store, source, activity))
     print(f"daemon listening on http://{HOST}:{PORT}  (POST /hook, POST /key, POST /mode, GET /state)")
+
+    # idle self-shutdown: when Claude Code isn't being used (no hook/key traffic for
+    # a while), release the keyboard + screen and exit instead of hogging them
+    # forever. cc_hook restarts the daemon on the next session activity.
+    def idle_shutdown():
+        if args.idle_timeout <= 0:
+            return
+        interval = min(30, max(1, args.idle_timeout))
+        while not stop.wait(interval):
+            if time.time() - activity["t"] > args.idle_timeout:
+                print(f"idle {args.idle_timeout}s with no activity; releasing the hardware "
+                      f"and exiting (auto-restarts on next Claude Code activity).", flush=True)
+                srv.shutdown()          # unblocks serve_forever -> finally does the cleanup
+                return
+    threading.Thread(target=idle_shutdown, daemon=True).start()
+
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

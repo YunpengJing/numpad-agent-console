@@ -42,6 +42,28 @@ class UbestScreen:
         self.open()
         return self.ok
 
+    def present(self):
+        """Cheap bus check (enumerate only, no open/claim): is the device still
+        plugged in? Lets the daemon notice an unplug even when it isn't pushing
+        frames. On a transient enumerate error assume still-present (avoid a
+        needless repaint)."""
+        if not _HAVE:
+            return False
+        try:
+            return usb.core.find(idVendor=self.vid, idProduct=self.pid,
+                                 backend=libusb_package.get_libusb1_backend()) is not None
+        except Exception:
+            return True
+
+    def mark_disconnected(self):
+        """Drop a dead handle after an unplug so the daemon reopen()s it."""
+        try:
+            self.close()
+        except Exception:
+            pass
+        self.dev = None
+        self.ok = False
+
     def open(self):
         if not _HAVE:
             return self

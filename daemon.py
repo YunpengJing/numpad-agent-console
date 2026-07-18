@@ -182,6 +182,11 @@ def main():
             store.dirty.clear()
             time.sleep(0.4)             # let a burst of events settle
             store.dirty.clear()
+            # notice an unplug that happened while idle: the screen only pushes on
+            # a content change, so without this a replug (e.g. back from a Mac) would
+            # leave a stale frame until the next state change. Cheap bus check, no push.
+            if screen_sink.screen.ok and not screen_sink.screen.present():
+                screen_sink.screen.mark_disconnected()
             if not screen_sink.screen.ok:
                 now = time.time()
                 if now >= next_retry:           # throttle reconnect attempts

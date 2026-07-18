@@ -97,6 +97,28 @@ To remove it later: `python uninstall.py` (restores your settings, then restart 
 
 ---
 
+## Updating
+
+Pull the latest code, then restart the daemon:
+
+```bat
+git pull
+```
+
+`git pull` only updates the files on disk — the **already-running daemon keeps
+running the old code** (and `cc_hook.py` won't respawn it while it still holds the
+port), so you have to restart it:
+
+- **reboot**, or
+- kill the running `python` daemon — the next Claude Code session auto-starts a
+  fresh one with the new code.
+
+That's all for code-only updates: no `pip install`, no re-running `install.py`.
+Only re-run `python install.py` (or `pip install -r requirements.txt`) when a
+release note says the hooks, settings, or dependencies changed.
+
+---
+
 ## How it works
 
 ```

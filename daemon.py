@@ -173,10 +173,12 @@ def main():
             print("keyboard connected.")
         except Exception as e:
             print(f"keyboard not connected yet ({e}); will attach when plugged in.")
-    # macOS: no pulsing (breathe=False) - the per-frame LED writes it needs collide
-    # with the keyboard's USB input and drop the CTRL100 off the bus. See LedSink.
-    led_sink = (LedSink(leds, device, breathe=(sys.platform != "darwin"))
-                if leds is not None else None)
+    # No pulsing (breathe=False) on either OS: the per-frame LED writes a pulse needs
+    # (~20 Hz to the vendor interface) contend with the keyboard's own key scanning on
+    # the CTRL100's shared MCU - on macOS it drops the board off the USB bus, on Windows
+    # it causes occasional typing stutter. A static brighter selected key writes only on
+    # a real state/selection change, so idle + typing produce zero writes. See LedSink.
+    led_sink = LedSink(leds, device, breathe=False) if leds is not None else None
     if not args.no_input:
         hotkeys.spawn()   # auto-launch the numpad input layer for this OS (idempotent)
 

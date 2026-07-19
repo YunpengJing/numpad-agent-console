@@ -128,16 +128,27 @@ Run `install.py` **with the venv's Python** (as above): it records that
 interpreter in the hook command, installs the deps (`hidapi`, the screen packages,
 and `pyobjc`), wires the hooks, and checks the keyboard. Then:
 
-1. **Grant the two permissions** to the **Claude** app in *System Settings ›
-   Privacy & Security*: **Input Monitoring** and **Accessibility**. macOS prompts
-   the first time the daemon opens the keyboard / creates the key tap — approve
-   both. (These are attributed to `/Applications/Claude.app`, the app that spawns
-   the daemon.)
+1. **Grant the permissions** in *System Settings › Privacy & Security*. macOS
+   prompts the first time the daemon opens the keyboard / creates the key tap:
+   - **Input Monitoring** — to drive the LEDs over HID.
+   - **Accessibility** — to intercept the numpad keys. The entry usually shows up
+     as **"Python"** (the interpreter that runs the input layer), not "Claude".
+   - **Full Disk Access** for **Claude** — if the daemon can't read the repo
+     (e.g. it lives under `~/Desktop`/`~/Documents`), grant this so the
+     Claude-launched daemon can load its own files.
 2. **Restart the Claude Code app.**
 
 The daemon + input layer **auto-start** on the first session activity. Press the
 **NumLock/Clear** key (top-left of the numpad) to switch the console on; press it
 again to go back to a normal numpad.
+
+> **Note — macOS permissions can reset when the Claude app updates.** macOS ties
+> these TCC grants to the app/interpreter identity, and a Claude update can
+> invalidate them. If after an update the LEDs go dark or the numpad stops
+> controlling the console, re-grant the permissions above (Accessibility → Python,
+> Full Disk Access → Claude) and restart the daemon (`pkill -f daemon.py`; it
+> auto-restarts on the next session activity). A permanently-signed helper that
+> avoids this is a known future improvement.
 
 ### Removing it
 
@@ -228,10 +239,13 @@ pushes the toggle via `/mode`, since macOS has no readable NumLock state).
   index map are specific to the CTRL100.
 - **Session switching is best-effort.** The app has no API to activate a
   specific session, so we use its jump-to-session shortcut + the sidebar order.
-- **macOS specifics:** needs **Input Monitoring** + **Accessibility** granted to
-  the Claude app; the selected key is a **static** brighter color rather than
-  pulsing (the per-frame writes a pulse needs can knock the CTRL100 off the USB
-  bus on macOS); and jump-to-session has a slight (~0.5 s) focus delay.
+- **macOS specifics:** needs **Input Monitoring** + **Accessibility** (usually
+  granted to *Python*) and, if the repo is under a protected folder, **Full Disk
+  Access** for Claude — and a **Claude app update can reset these**, needing a
+  quick re-grant (see the Install note). The selected key is a **static** brighter
+  color rather than pulsing (the per-frame writes a pulse needs can knock the
+  CTRL100 off the USB bus on macOS); and jump-to-session has a slight (~0.5 s)
+  focus delay when switching from another app.
 - Not implemented: approve/reject (`+`/`-`), the reasoning dial (`/` `*`),
   keys `7/8/9`. The daemon already models approvals (see `--enforce`), they're
   just not wired to keys in this build.

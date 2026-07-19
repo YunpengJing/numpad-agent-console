@@ -6,10 +6,13 @@ install.py - one-shot setup for the CTRL100 agent keyboard (Windows + macOS).
   * checks the platform input layer (AutoHotkey on Windows / pyobjc on macOS)
   * checks the keyboard is reachable
 
-Run it from the environment you want the daemon to use, so the hook launches a
-python that has the deps. On macOS that means a venv (see the README):
+On macOS, run it with the Python you want the daemon to use - a venv - so the hook
+launches a python that has the deps (macOS's system Python is externally managed):
 
     python3 -m venv .venv && .venv/bin/python install.py
+
+On Windows the hook always launches bare `python` from PATH (matching the original
+setup, and independent of how you run install.py), so `python install.py` is enough.
 
 Everything is idempotent - safe to run again. Nothing is pushed anywhere.
 """

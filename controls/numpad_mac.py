@@ -149,13 +149,25 @@ def _single_instance_lock():
 
 def _daemon_watchdog():
     misses = 0
+    was_down = False
     while True:
         time.sleep(5)
         try:
             socket.create_connection((HOST, PORT), timeout=0.3).close()
+            if was_down:
+                # The daemon came back after being unreachable - almost always a
+                # restart (idle self-shutdown, crash, manual). A fresh daemon defaults
+                # console mode to OFF (controls/hotkeys._console_mode) and can't query
+                # us, so we (the authoritative owner of the toggle) re-push it; without
+                # this the daemon would think the console is OFF while we keep swallowing
+                # the numpad keys, wedging the numpad until the user double-presses
+                # NumLock/Clear. One-shot on reconnect, so it never resets idle-shutdown.
+                _enqueue("/mode", {"console": console_mode})
+            was_down = False
             misses = 0
         except OSError:
             misses += 1
+            was_down = True
         if misses >= 3:            # ~15s with no daemon -> don't leave an orphan tap
             print("[numpad_mac] daemon gone; exiting.", flush=True)
             os._exit(0)

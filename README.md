@@ -87,6 +87,11 @@ same and the screen is simply left alone.
 
 **Windows 10/11:**
 - **AutoHotkey v2** (`winget install AutoHotkey.AutoHotkey`) for the numpad hotkey layer.
+- A **python.org Python** (`winget install Python.Python.3.12`) — **not** the
+  Microsoft Store build. The console reads the Claude app's own session store to
+  match the sidebar's exact order, and the sandboxed Store python is denied access
+  to that folder (with it, the LEDs/screen still work but the session order falls
+  back to arrival order).
 
 **macOS:**
 - `pyobjc` (`install.py` installs it) — the numpad input layer is a built-in
@@ -99,15 +104,21 @@ same and the screen is simply left alone.
 
 ### Install (Windows)
 
+Install a **python.org** Python first (the Microsoft Store build is sandboxed out
+of the Claude app's session store that the console reads for the sidebar order):
+
 ```bat
+winget install Python.Python.3.12
 git clone https://github.com/YunpengJing/numpad-agent-console.git
 cd numpad-agent-console
-python install.py
+"%LOCALAPPDATA%\Programs\Python\Python312\python.exe" install.py
 ```
 
-`install.py` installs the `hidapi` dependency, wires the hooks into
-`~/.claude/settings.json` (backing up your existing file), and checks that
-AutoHotkey and the keyboard are present. Then **restart the Claude Code app**.
+Run `install.py` **with that python.org interpreter** (the full path above avoids
+picking up the Store build). It records that interpreter in the hook command,
+installs `hidapi` (+ the optional screen deps), wires the hooks into
+`~/.claude/settings.json` (backing up your existing file), and checks AutoHotkey +
+the keyboard. Then **restart the Claude Code app**.
 
 That's it — the daemon and hotkey layer **auto-start** the first time a Claude
 Code session does anything. Turn NumLock off and use the numpad.

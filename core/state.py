@@ -6,6 +6,7 @@ it; sinks read it to render. This is the seam that lets you swap the agent
 (source) and the hardware (sink) independently.
 """
 import threading
+import time
 
 # session statuses
 EMPTY, IDLE, THINKING, WAIT_APPROVAL, WAIT_INPUT, DONE, ERROR = (
@@ -25,31 +26,43 @@ class SessionStore:
 
     def __init__(self):
         self.lock = threading.RLock()
-        self.sess = {}        # sid -> {"status", "cwd", "pending", "name"}
-        self.order = []       # sids, newest first (index 0 == slot 1)
+        self.sess = {}        # sid -> {"status", "cwd", "pending", "name", "activity"}
+        self.order = []       # sids, kept sorted by "activity" (newest-first == slot 1)
         self.selected = None  # selected sid (survives reordering)
         self.dirty = threading.Event()   # set whenever a renderer should repaint
 
     # -- source-driven updates ---------------------------------------------
-    def touch(self, sid, cwd=None, name=None):
+    def touch(self, sid, cwd=None, name=None, activity=None):
+        """Create/refresh a session. `activity` is a recency timestamp (e.g. the
+        transcript's mtime) that orders sessions newest-first like the app sidebar -
+        restart-proof, unlike the old arrival order which a daemon restart scrambled."""
         with self.lock:
             if sid not in self.sess:
-                self.sess[sid] = {"status": IDLE, "cwd": cwd,
-                                  "pending": None, "name": name or sid[:8]}
-                self.order.insert(0, sid)
+                self.sess[sid] = {"status": IDLE, "cwd": cwd, "pending": None,
+                                  "name": name or sid[:8], "activity": activity or 0.0}
+                self.order.append(sid)
             if cwd:
                 self.sess[sid]["cwd"] = cwd
             if name:
                 self.sess[sid]["name"] = name
+            if activity is not None:
+                self.sess[sid]["activity"] = max(self.sess[sid].get("activity", 0.0), activity)
+            self._resort()
             self.dirty.set()
             return self.sess[sid]
 
-    def bump(self, sid):
-        """Move a session to the top - mirrors the sidebar's sort-by-recency."""
+    def _resort(self):
+        """Order newest-first by last-activity timestamp (mirrors the app sidebar)."""
+        self.order.sort(key=lambda s: self.sess[s].get("activity", 0.0), reverse=True)
+
+    def bump(self, sid, activity=None):
+        """Refresh a session's recency. Sources with a real timestamp pass it as
+        `activity` (e.g. transcript mtime); otherwise 'now' moves it to the top."""
         with self.lock:
-            if sid in self.order:
-                self.order.remove(sid)
-                self.order.insert(0, sid)
+            if sid in self.sess:
+                self.sess[sid]["activity"] = (activity if activity is not None
+                                              else time.time())
+                self._resort()
                 self.dirty.set()
 
     def set_status(self, sid, status):
@@ -75,6 +88,17 @@ class SessionStore:
                 self.order.remove(sid)
             if self.selected == sid:
                 self.selected = None
+            self.dirty.set()
+
+    def retain(self, keep):
+        """Drop every session whose sid is not in `keep` - keeps the store matching
+        an authoritative membership list (the app store's non-archived sessions)."""
+        with self.lock:
+            for sid in [s for s in self.order if s not in keep]:
+                self.sess.pop(sid, None)
+                self.order.remove(sid)
+                if self.selected == sid:
+                    self.selected = None
             self.dirty.set()
 
     # -- input-driven transitions (called by the /key handler) -------------

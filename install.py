@@ -76,10 +76,11 @@ def wire_hooks():
         shutil.copy(SETTINGS, str(SETTINGS) + ".bak")
         print("  backed up existing settings to settings.json.bak")
 
-    # The hook must launch a python that has the deps. On Windows bare `python`
-    # matches the original setup; elsewhere pin this interpreter (e.g. the venv
-    # python install.py was run with) so macOS gets hidapi/pyusb/pyobjc.
-    cmd = f'python "{HOOK}"' if IS_WIN else f'"{sys.executable}" "{HOOK}"'
+    # Pin the interpreter install.py was run with, on both platforms, so the daemon
+    # runs on a python that (a) has the deps and (b) can read the Claude app's
+    # session store for the sidebar order. On Windows this must NOT be the sandboxed
+    # Store python (it's denied that folder) - run install.py with a python.org build.
+    cmd = f'"{sys.executable}" "{HOOK}"'
 
     def entry(matcher=None):
         e = {"hooks": [{"type": "command", "command": cmd}]}

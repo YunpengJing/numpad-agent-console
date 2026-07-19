@@ -7,6 +7,7 @@ for approval. Swap this module to drive the same devices from another agent.
 """
 import json
 import os
+import sys
 
 from core import state as S
 
@@ -14,9 +15,48 @@ from core import state as S
 AUTO_ALLOW = {"Read", "Grep", "Glob", "NotebookRead", "TodoWrite", "Task",
               "WebFetch", "WebSearch", "BashOutput", "ToolSearch"}
 
-# events that reorder a session to the top, mirroring the app sidebar's
-# sort-by-last-message-time (streaming/intra-turn events do not reorder)
-_BUMP = {"SessionStart", "UserPromptSubmit", "Stop", "StopFailure"}
+
+# --- Claude desktop app session store (the authoritative sidebar order) --------
+# The app keeps one JSON per session with the fields we need: `cliSessionId` (==
+# our hook session_id), `lastActivityAt` (the sidebar's sort key), `title`, and
+# `isArchived`. Reading it is the only way to match the sidebar exactly instead of
+# guessing from transcript timestamps. NOTE: the sandboxed Windows Store python is
+# denied access to this folder, so the daemon must run on a normal python.
+def _app_sessions_dir():
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA")
+        return os.path.join(base, "Claude", "claude-code-sessions") if base else None
+    if sys.platform == "darwin":
+        return os.path.expanduser(
+            "~/Library/Application Support/Claude/claude-code-sessions")
+    return None
+
+
+def read_app_sessions():
+    """Sessions from the app store, newest-first by lastActivityAt. Returns None if
+    the store can't be read (absent, or a sandboxed interpreter) so the caller can
+    fall back; else a list of {cli, title, activity, cwd, archived}."""
+    d = _app_sessions_dir()
+    if not d or not os.path.isdir(d):
+        return None
+    out = []
+    for root, _dirs, files in os.walk(d):
+        for fn in files:
+            if not (fn.startswith("local_") and fn.endswith(".json")):
+                continue
+            try:
+                with open(os.path.join(root, fn), encoding="utf-8") as f:
+                    j = json.load(f)
+            except Exception:
+                continue
+            cli = j.get("cliSessionId")
+            if not cli:
+                continue
+            out.append({"cli": cli, "title": j.get("title"),
+                        "activity": j.get("lastActivityAt") or 0,
+                        "cwd": j.get("cwd"), "archived": bool(j.get("isArchived"))})
+    out.sort(key=lambda s: s["activity"], reverse=True)
+    return out
 
 
 def read_title(path, tail_bytes=200_000):
@@ -110,8 +150,11 @@ class ClaudeCodeSource:
         approval (PreToolUse of a mutating tool / PermissionRequest), else None."""
         name = ev.get("hook_event_name", "")
         sid = ev.get("session_id") or "unknown"
-        if ev.get("transcript_path"):
-            self._tpath[sid] = ev["transcript_path"]
+        tp = ev.get("transcript_path")
+        if tp:
+            self._tpath[sid] = tp
+        # Order + titles are supplied authoritatively by sync_from_app_store(); the
+        # hook just ensures the session exists and drives its live status.
         s = self.store.touch(sid, ev.get("cwd"))
 
         # resolve a friendly name: real transcript title, else folder-hash
@@ -154,12 +197,27 @@ class ClaudeCodeSource:
             self.store.set_status(sid, S.ERROR)
         elif name == "SessionEnd":
             self._tpath.pop(sid, None)
-            self.store.remove(sid)
+            # Don't remove: the session stays in the app sidebar until archived;
+            # sync_from_app_store() reconciles membership against the app store.
             return None
 
-        if name in _BUMP:
-            self.store.bump(sid)
         return None
+
+    def sync_from_app_store(self, limit=12):
+        """Pull the authoritative session list + order + titles from the Claude
+        desktop app's own store, so the display matches the sidebar exactly. Status
+        still comes from hooks. No-op if the store can't be read (falls back to the
+        hook-driven set). `limit` tracks a few more than the sinks show so a session
+        crossing the visible boundary doesn't flicker."""
+        apps = read_app_sessions()
+        if apps is None:
+            return
+        keep = set()
+        for a in [x for x in apps if not x["archived"]][:limit]:
+            self.store.touch(a["cli"], cwd=a.get("cwd"),
+                             name=a.get("title"), activity=a["activity"])
+            keep.add(a["cli"])
+        self.store.retain(keep)
 
     def reconcile(self):
         """Recover sessions stuck in THINKING after an ESC interrupt (which fires

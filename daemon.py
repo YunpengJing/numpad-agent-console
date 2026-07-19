@@ -287,6 +287,21 @@ def main():
                 print(f"[watchdog] {e}", flush=True)
     threading.Thread(target=watchdog, daemon=True).start()
 
+    # app-store sync - pull the authoritative sidebar order + titles from the Claude
+    # desktop app's own session store (needs a python that can read it; see README).
+    def app_sync():
+        while not stop.is_set():
+            try:
+                source.sync_from_app_store()
+            except Exception as e:
+                print(f"[appsync] {e}", flush=True)
+            stop.wait(2.0)
+    try:
+        source.sync_from_app_store()          # order is right from the first paint
+    except Exception as e:
+        print(f"[appsync] {e}", flush=True)
+    threading.Thread(target=app_sync, daemon=True).start()
+
     activity = {"t": time.time()}
     srv = ThreadingHTTPServer((HOST, PORT), make_handler(store, source, activity))
     print(f"daemon listening on http://{HOST}:{PORT}  (POST /hook, POST /key, POST /mode, GET /state)")
